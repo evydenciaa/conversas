@@ -27,7 +27,7 @@ try {
  $q=\App\Models\ProviderWebhookEvent::query()->where('provider','zapi')->where('channel','whatsapp')->where('event_type','ReceivedCallback')->where('integration_account_id',$account)->where('received_at','>=',$since)->where('received_at','<=',$cut);
  $n=(clone $q)->count(); if ($n>(int)$cfg['max_events']) throw new RuntimeException('event cap exceeded');
  emit(['kind'=>'meta','as_of'=>$cut->toIso8601String(),'since'=>$since->toIso8601String(),'events'=>$n,'outbound_complete'=>(bool)$cfg['outbound_complete'],'proposal_history_complete'=>(bool)$cfg['proposal_history_complete'],'ad_phrases'=>$cfg['ad_phrases']??[],'account_id'=>$account]);
- $phones=[];$excluded=0;$unreadable=0;$emitted=0;
+ $phones=[];$excluded=0;$unreadable=0;$emitted=0;$supplemental=0;
  $q->select(['id','integration_account_id','provider_message_id','occurred_at','received_at','processing_status','payload_redacted','payload_encrypted'])->chunkById(250,function($rows) use (&$phones,&$excluded,&$unreadable,&$emitted,$instance){
   foreach($rows as $e){
    try {$p=$e->payload_encrypted;} catch(Throwable $t){$unreadable++;continue;}
@@ -52,6 +52,22 @@ try {
   $dispatches=$db->table('proposal_dispatches')->where('proposal_flow_id',$flow->id)->where('phone_lookup_hash',$hash)->get(['id','request_id','status','error_code','selected_campaign_id','campaign_scheduled_id','campaign_scheduled_contact_id','scheduled_at'])->all();
   $intents=$db->table('proposal_intents')->where('proposal_flow_id',$flow->id)->where('phone_lookup_hash',$hash)->get(['id','request_id','state','error_code','proposal_dispatch_id','schedule_id','contact_id','first_stage_id','accepted_at','expires_at'])->all();
   $parsed=\App\Services\Proposals\ValueObjects\BrazilMobilePhone::fromProposalInput($phone);
+  // Additional CRM outbound evidence from the same account and recipient, never provider HTTP.
+  // Only persisted positive receipt with provider ID; restrict to the conversation window.
+  $outVariants=array_values(array_unique([$phone,$parsed->nationalDigits(),'55'.$parsed->nationalDigits()]));
+  $outQuery=$db->table('campaign_stage_action_delivery_items as i')->where('i.integration_account_id',$account)->where('i.provider','zapi')->where('i.channel','whatsapp')->whereIn('i.provider_recipient',$outVariants)->whereNotNull('i.provider_message_id')->where('i.provider_message_id','<>','')->whereNull('i.failed_at')->where(function($q)use($since,$cut){$q->whereBetween('i.accepted_at',[$since,$cut])->orWhereBetween('i.sent_at',[$since,$cut])->orWhereBetween('i.delivered_at',[$since,$cut])->orWhereBetween('i.read_at',[$since,$cut]);});
+  $outQuery->select(['i.id','i.provider_message_id','i.provider_endpoint_key','i.rendered_payload_snapshot','i.accepted_at','i.sent_at','i.delivered_at','i.read_at'])->chunkById(200,function($rows)use($phone,$since,$cut,&$supplemental){
+   foreach($rows as $i){
+    $at=$i->sent_at??$i->accepted_at??$i->delivered_at??$i->read_at;
+    if(!$at||\Carbon\Carbon::parse($at)->lt($since)||\Carbon\Carbon::parse($at)->gt($cut))continue;
+    $p=json_decode((string)$i->rendered_payload_snapshot,true);if(!is_array($p))continue;
+    $p=$p['payload']??$p;if(!is_array($p))continue;
+    $endpoint=(string)$i->provider_endpoint_key;
+    if(!in_array($endpoint,['send-text','send-message','send-whatsapp','text'],true))continue;
+    $text=$p['message']??$p['text']??$p['body']??null;if(!is_string($text)||trim($text)==='')continue;
+    emit(['kind'=>'message','phone'=>$phone,'name'=>'','id'=>'delivery:'.$i->id,'provider_id'=>(string)$i->provider_message_id,'at'=>utc($at),'direction'=>'out','text'=>$text,'button'=>null,'type'=>'text','status'=>'crm_receipt','intent'=>null,'source'=>'campaign_delivery','receipt'=>$i->read_at?'read':($i->delivered_at?'delivered':($i->sent_at?'sent':'accepted'))]);$supplemental++;
+   }
+  },'i.id','id');
   $variants=array_values(array_unique([$phone,$parsed->nationalDigits(),'55'.$parsed->nationalDigits()]));
   $legacy=$db->table('campaign_scheduled_contacts as c')->join('campaign_scheduleds as s','s.id','=','c.campaign_scheduled_id')->whereIn('c.whatsapp',$variants)->whereIn('s.campaign_id',$campaigns)->where('s.communication_class','!=','operational')->get(['c.id as contact_id','s.id as schedule_id','s.campaign_id','s.status'])->all();
   $linked=array_map(fn($d)=>(int)$d->campaign_scheduled_contact_id,$dispatches);
@@ -83,5 +99,5 @@ try {
   $suppression=($human->isSuppressed()||$general->isSuppressed())?'blocked':'unknown';
   emit(['kind'=>'facts','phone'=>$phone,'clicks'=>$clicks,'dispatches'=>$dispatches,'intents'=>$intents,'legacy'=>$legacy,'items'=>$items,'purchase'=>$purchase,'suppression'=>$suppression,'identity'=>$identity,'legacy_verified'=>false]);
  }
- emit(['kind'=>'end','emitted'=>$emitted,'excluded'=>$excluded,'unreadable'=>$unreadable,'contacts'=>count($phones)]);
+ emit(['kind'=>'end','emitted'=>$emitted,'excluded'=>$excluded,'unreadable'=>$unreadable,'contacts'=>count($phones),'supplemental'=>$supplemental]);
 } finally {$pdo->exec('ROLLBACK');}

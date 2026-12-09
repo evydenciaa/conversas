@@ -21,6 +21,10 @@ class TestEvidence(unittest.TestCase):
     def test_failed_sent_without_id(self):
         b={'facts':{'items':[{'sent_at':'x','failed_at':'y'}],'dispatches':[],'clicks':[]},'messages':[]}
         self.assertNotEqual(p.technical(b),'Envio registrado')
+    def test_event_key_sources(self):
+        a={'at':'2026-12-09T10:00:00+00:00','id':'10'}
+        b={'at':'2026-12-09T10:01:00+00:00','id':'delivery:4'}
+        self.assertLess(p.event_key(a),p.event_key(b))
     def test_formula(self): self.assertEqual(p.safe('=1'),"'=1")
     def test_stale(self):
         with self.assertRaises(ValueError):p.validate({'id':'a','fingerprint':'new'},{'id':'a','fingerprint':'old'})

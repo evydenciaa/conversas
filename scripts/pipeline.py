@@ -38,11 +38,13 @@ def load(path):
     rows=[json.loads(l) for l in path.read_text(encoding='utf-8').splitlines() if l.strip()]
     if len(rows)<2 or rows[0]['kind']!='meta' or rows[-1]['kind']!='end': raise ValueError('Incomplete snapshot')
     end=rows[-1]
-    if end['emitted']!=sum(r['kind']=='message' for r in rows) or end['contacts']!=sum(r['kind']=='facts' for r in rows) or rows[0]['events']!=end['emitted']+end['excluded']+end['unreadable']: raise ValueError('Snapshot count mismatch')
+    if end['emitted']+end.get('supplemental',0)!=sum(r['kind']=='message' for r in rows) or end['contacts']!=sum(r['kind']=='facts' for r in rows) or rows[0]['events']!=end['emitted']+end['excluded']+end['unreadable']: raise ValueError('Snapshot count mismatch')
     return rows
 def minimize(text):
     text=re.sub(r'[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}','[email]',text)
     return re.sub(r'(?<!\d)(?:\+?55[ -]?)?\(?\d{2}\)?[ -]?\d{4,5}[- ]?\d{4}(?!\d)','[telefone]',text)
+def event_key(x):
+    raw=str(x['id']); return (datetime.fromisoformat(x['at']), 1 if raw.startswith('delivery:') else 0, int(raw.split(':')[-1]))
 def grouped(rows):
     msgs=defaultdict(list);facts={}
     for r in rows[1:-1]:
@@ -51,9 +53,10 @@ def grouped(rows):
     if set(msgs)!=set(facts): raise ValueError('Missing fact rows')
     for phone,m in msgs.items():
         seen=set();out=[]
-        for x in sorted(m,key=lambda x:(datetime.fromisoformat(x['at']),int(x['id']))):
-            key=x['provider_id'] or x['id']
+        for x in sorted(m,key=lambda x:(x.get('source')=='campaign_delivery',event_key(x))):
+            key=(x['direction'],x['provider_id'] or x['id'])
             if key not in seen:out.append(x);seen.add(key)
+        out.sort(key=event_key)
         if not any(x['direction']=='in' for x in out):continue
         yield phone,out,facts[phone]
 def make_batch(phone,m,f,meta):
@@ -63,7 +66,7 @@ def make_batch(phone,m,f,meta):
         with key.open('xb') as fh: fh.write(os.urandom(32))
     ident=hmac.new(key.read_bytes(),phone.encode(),hashlib.sha256).hexdigest()[:24]
     facts={k:v for k,v in f.items() if k not in ('phone','kind')}
-    batch={'id':ident,'version':2,'messages':[{k:(minimize(v) if k=='text' else v) for k,v in x.items() if k in ('id','at','direction','text','button','type','intent','reference')} for x in m],'facts':facts,'outbound_complete':meta['outbound_complete'],'proposal_history_complete':meta['proposal_history_complete'],'ad_phrases':meta.get('ad_phrases',[])}
+    batch={'id':ident,'version':2,'messages':[{k:(minimize(v) if k=='text' else v) for k,v in x.items() if k in ('id','at','direction','text','button','type','intent','reference','source','receipt')} for x in m],'facts':facts,'outbound_complete':meta['outbound_complete'],'proposal_history_complete':meta['proposal_history_complete'],'ad_phrases':meta.get('ad_phrases',[])}
     batch['fingerprint']=digest(batch)
     return batch
 def validate(b,a):
@@ -77,7 +80,7 @@ def validate(b,a):
         if i not in m or m[i]['direction']!='in' or q['state'] not in ('answered','partial','wrong','no_visible_reply','uncertain'):raise ValueError('Invalid question')
         if q['state'] in ('answered','partial','wrong') and not q['answer_ids']:raise ValueError('Missing response evidence')
         for j in q['answer_ids']:
-            if j not in m or m[j]['direction']!='out' or (datetime.fromisoformat(m[j]['at']),int(j))<=(datetime.fromisoformat(m[i]['at']),int(i)):raise ValueError('Invalid answer evidence')
+            if j not in m or m[j]['direction']!='out' or event_key(m[j])<=event_key(m[i]):raise ValueError('Invalid answer evidence')
     return a
 def prepare():
     if not config()['model_processing_authorized']:raise ValueError('Model processing authorization not verified')

@@ -48,7 +48,7 @@ if(!D.meta.demo){const cp=el('button','Copiar telefone',bar);cp.onclick=()=>copy
 el('h3','O que precisa de atenção',b);el('p',c.analysis.summary,b);
 if(!pending.length)el('p','Nenhuma pergunta aberta identificada na cobertura disponível.',b,'muted');
 for(const q of pending){const box=el('div',null,b,'question');el('strong',q.text,box);el('p',(stateLabel[q.state]||q.state)+' — '+q.reason,box);el('small','Mensagem #'+q.question_id+(q.answer_ids.length?' · Resposta(s) #'+q.answer_ids.join(', #'):''),box)}
-el('h3','Conversa disponível',b);for(const m of c.messages){const x=el('div',null,b,'msg '+m.direction);el('small',(m.direction==='in'?'Cliente':'Estúdio')+' · '+fmt(m.at)+' · #'+m.id,x);el('div',m.text||(m.button?'Ver proposta · '+m.button:'['+(m.type||'evento sem texto')+']'),x)}
+el('h3','Conversa disponível',b);for(const m of c.messages){const x=el('div',null,b,'msg '+m.direction);el('small',(m.direction==='in'?'Cliente':(m.source==='campaign_delivery'?'Estúdio · campanha ('+m.receipt+')':'Estúdio'))+' · '+fmt(m.at)+' · #'+m.id,x);el('div',m.text||(m.button?'Ver proposta · '+m.button:'['+(m.type||'evento sem texto')+']'),x)}
 const f=el('details',null,b);el('summary','Evidências e detalhes técnicos',f);el('p','Compra: '+({yes:'localizada',no:'não localizada',unknown:'inconclusiva'}[c.facts.purchase]||'inconclusiva')+' · Supressão: '+c.facts.suppression,f);el('pre',JSON.stringify(c.facts,null,2),f);
 })}
 for(const id of ['search','period','origin','since','until','order','showBlocked'])$(id).addEventListener('input',()=>{page=0;draw()});

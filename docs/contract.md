@@ -27,3 +27,6 @@ Use arrays vazios quando apropriado. Perguntas múltiplas no mesmo evento podem 
 
 ## Atualização
 Snapshot inteiro do período configurado, com corte fixo. Cada execução reavalia fatos para todos os telefones encontrados; consultas por lotes limitados. Hash permite reaproveitar análises idênticas. Registros tardios podem aparecer no próximo snapshot. Se o volume exceder limite, dividir janela ou ampliar cuidadosamente após EXPLAIN, sem truncar silenciosamente. Snapshot em múltiplas transações não é atomicamente consistente: janela e horários registrados, revalidar casos antes de agir. A consulta por candidato inclui todo histórico de proposta da temporada, não apenas período da conversa. Não confundir falta de registro com falta de envio.
+
+## Complemento de saída
+Mensagens de campanha podem ter ID delivery:<id> e source=campaign_delivery, receipt=accepted|sent|delivered|read. A IA deve distinguir campanha automática de resposta humana. Aceite é evidência de submissão, não entrega. Não considerar resposta suficiente apenas pela existência de campanha. Em empate temporal de fontes distintas, revisar causalidade em vez de inferir resposta. O snapshot registra supplemental separadamente da contagem de webhooks.
