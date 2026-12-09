@@ -1,9 +1,10 @@
 ---
 name: atualizar-conversas
-description: Atualiza o snapshot de produção, classifica conversas novas ou alteradas pelo modelo nativo e gera o HTML local.
+description: Reconsulta CRM por SSH somente leitura e regenera o portal local com análise nativa de conversas novas ou alteradas. Não usar para disparos ou deploy.
 ---
-1. Leia AGENTS.md, docs/contract.md e skill extrair-crm-readonly. Na primeira execução, valide o schema e configure config.local.json fora do Git. Valide novamente se a release mudar.
-2. Execute python scripts/pipeline.py extract. Confira manifesto, contagens e erros. Se falhar, preserve o relatório anterior.
-3. Execute python scripts/pipeline.py prepare. Use classificar-conversas em todos os arquivos .private/pending; o hash muda quando fatos ou mensagens mudam. Não classifique somente a última mensagem.
-4. Execute python scripts/pipeline.py build. Não ignore classificação faltante ou inválida.
-5. Use validar-portal, abra dist/index.html localmente e informe contagens reais, cobertura e caminho. Não faça deploy.
+# Procedimento
+1. Validar config.local.json e evidências de release. Se a configuração não existir ou a release mudar, usar configurar-conversas.
+2. Rodar python scripts/pipeline.py extract. Conferir manifesto, contagens e cobertura. Se falhar, não substituir relatório anterior.
+3. Rodar python scripts/pipeline.py prepare. Processar .private/pending em lotes usando classificar-conversas; salvar respostas por ID e fingerprint. Nunca inventar preenchimento.
+4. Rodar python scripts/pipeline.py build; falha por classificação ausente exige corrigir antes de publicar localmente.
+5. Usar validar-portal e abrir dist/index.html. Informar data de corte, contagens, pendências, cobertura e caminho. Nunca fazer upload automático.

@@ -2,7 +2,8 @@
 import argparse, csv, hashlib, html, json, os, re, shlex, subprocess, tempfile
 from pathlib import Path
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
+import hmac
 ROOT=Path(__file__).resolve().parents[1]
 PRIVATE=ROOT/'.private'
 DIST=ROOT/'dist'
@@ -56,9 +57,13 @@ def grouped(rows):
         if not any(x['direction']=='in' for x in out):continue
         yield phone,out,facts[phone]
 def make_batch(phone,m,f,meta):
-    ident=digest(phone)[:24]
+    PRIVATE.mkdir(exist_ok=True)
+    key=PRIVATE/'pseudonym.key'
+    if not key.exists():
+        with key.open('xb') as fh: fh.write(os.urandom(32))
+    ident=hmac.new(key.read_bytes(),phone.encode(),hashlib.sha256).hexdigest()[:24]
     facts={k:v for k,v in f.items() if k not in ('phone','kind')}
-    batch={'id':ident,'version':1,'messages':[{k:(minimize(v) if k=='text' else v) for k,v in x.items() if k in ('id','at','direction','text','button','type','intent')} for x in m],'facts':facts,'outbound_complete':meta['outbound_complete'],'proposal_history_complete':meta['proposal_history_complete'],'ad_phrases':meta.get('ad_phrases',[])}
+    batch={'id':ident,'version':2,'messages':[{k:(minimize(v) if k=='text' else v) for k,v in x.items() if k in ('id','at','direction','text','button','type','intent','reference')} for x in m],'facts':facts,'outbound_complete':meta['outbound_complete'],'proposal_history_complete':meta['proposal_history_complete'],'ad_phrases':meta.get('ad_phrases',[])}
     batch['fingerprint']=digest(batch)
     return batch
 def validate(b,a):
@@ -90,9 +95,9 @@ def technical(b):
     if any(x.get('accepted_at') and x.get('provider_message_id') for x in items):return 'Aceite do provedor'
     if any(x.get('status')=='unknown' or x.get('outbox_status')=='submitting' or x.get('failure_category')=='provider_outcome_unknown' for x in items):return 'Envio inconclusivo'
     if any(x.get('sent_at') for x in items):return 'Envio registrado'
-    if any(x.get('status') in ('failed','expired') for x in f['dispatches']) or any(x.get('status')=='review' for x in f['clicks']):return 'Falha / revisão'
-    if any(x.get('status')=='scheduled' for x in f['dispatches']):return 'Agendada sem envio comprovado'
-    if any(x.get('status') in ('pending','processing') for x in f['clicks']):return 'Processamento pendente'
+    if any(x.get('state') in ('failed','expired') for x in f.get('intents',[])) or any(x.get('status') in ('failed','expired') for x in f['dispatches']) or any(x.get('status')=='review' for x in f['clicks']):return 'Falha / revisão'
+    if any(x.get('status')=='scheduled' for x in f['dispatches']) or f.get('legacy'):return 'Agendada sem envio comprovado'
+    if any(x.get('state') in ('accepted','pending','processing') for x in f.get('intents',[])) or any(x.get('status') in ('pending','processing') for x in f['clicks']):return 'Processamento pendente'
     if any(x.get('button')=='btnNatal' or x.get('intent')=='btnNatal' for x in b['messages']):return 'Clique sem envio localizado'
     return 'Sem proposta localizada'
 def build():
@@ -101,18 +106,20 @@ def build():
         b=make_batch(phone,m,f,rows[0]);a=validate(b,read(PRIVATE/'answers'/(b['id']+'.json')))
         state=technical(b)
         tags=[]
-        if a['natal_interest']=='yes' and state not in ('Entrega comprovada','Aceite do provedor','Envio registrado'):tags.append('Natal sem proposta comprovada')
+        if (a['natal_interest']=='yes' or any(x['direction']=='in' and (x.get('button')=='btnNatal' or x.get('intent')=='btnNatal') for x in b['messages'])) and state not in ('Entrega comprovada','Aceite do provedor','Envio registrado'):tags.append('Natal sem proposta comprovada')
         if a['limbo']:tags.append('Limbo')
+        if any(q['state'] in ('partial','wrong') for q in a['questions']):tags.append('Resposta inadequada')
+        if any(x['direction']=='in' and (x.get('button')=='btnNatal' or x.get('intent')=='btnNatal') for x in b['messages']) and state=='Clique sem envio localizado':tags.append('Clique sem envio localizado')
         if any(q['state']!='answered' for q in a['questions']):tags.append('Perguntas pendentes')
         if f['purchase']=='yes':tags.append('Comprador')
         if f['suppression']=='blocked':tags.append('Bloqueado')
-        if not b['outbound_complete'] or not b['proposal_history_complete'] or not f.get('legacy_verified') or any(f[k]=='unknown' for k in ('purchase','suppression','identity')):tags.append('Revisão de cobertura')
-        contacts.append({'id':b['id'],'phone':phone,'name':next((x['name'] for x in reversed(m) if x['direction']=='in' and x['name']),phone),'last':m[-1]['at'],'last_in':max(x['at'] for x in m if x['direction']=='in'),'messages':[{k:v for k,v in x.items() if k not in ('phone','name')} for x in m],'facts':b['facts'],'analysis':a,'state':state,'tags':tags})
+        if not b['outbound_complete'] or not b['proposal_history_complete'] or not f.get('legacy_verified') or f['purchase']=='unknown' or f['suppression']=='unknown' or f['identity'] in ('unknown','ambiguous'):tags.append('Revisão de cobertura')
+        contacts.append({'id':b['id'],'phone':phone,'name':next((x['name'] for x in reversed(m) if x['direction']=='in' and x['name']),phone),'last':m[-1]['at'],'last_text':m[-1].get('text') or m[-1].get('button') or m[-1].get('type',''),'last_in':max(x['at'] for x in m if x['direction']=='in'),'messages':[{k:v for k,v in x.items() if k not in ('phone','name')} for x in m],'facts':b['facts'],'analysis':a,'state':state,'tags':tags})
     render(contacts,rows[0],rows[-1],'index.html')
 def render(contacts,meta,end,name):
     contacts.sort(key=lambda x:(x['last'],x['id']),reverse=True)
     payload=json.dumps({'contacts':contacts,'meta':meta,'coverage':end},ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
-    page=(ROOT/'portal/template.html').read_text(encoding='utf-8').replace('__DATA__',payload)
+    page=(ROOT/'portal/template.html').read_text(encoding='utf-8').replace('__DATA__',payload,1)
     DIST.mkdir(exist_ok=True);tmp=DIST/(name+'.tmp');tmp.write_text(page,encoding='utf-8');os.replace(tmp,DIST/name)
     if name=='index.html':
         with (DIST/'auditoria.csv').open('w',encoding='utf-8-sig',newline='') as f:
