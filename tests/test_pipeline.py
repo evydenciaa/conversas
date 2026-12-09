@@ -25,6 +25,14 @@ class TestEvidence(unittest.TestCase):
         a={'at':'2026-12-09T10:00:00+00:00','id':'10'}
         b={'at':'2026-12-09T10:01:00+00:00','id':'delivery:4'}
         self.assertLess(p.event_key(a),p.event_key(b))
+    def test_new_request_after_old_proposal(self):
+        b={'messages':[{'id':'1','at':'2026-12-09T10:00:00+00:00','direction':'in','button':'btnNatal'}]}
+        f={'items':[{'provider_message_id':'x','accepted_at':'x','submitted_at':'2026-12-09T09:00:00+00:00'}]}
+        self.assertEqual(p.request_relation(b,{'intent_ids':[]},f),'before')
+    def test_new_request_then_receipt(self):
+        b={'messages':[{'id':'1','at':'2026-12-09T10:00:00+00:00','direction':'in','button':'btnNatal'}]}
+        f={'items':[{'provider_message_id':'x','accepted_at':'x','submitted_at':'2026-12-09T10:01:00+00:00'}]}
+        self.assertEqual(p.request_relation(b,{'intent_ids':[]},f),'after')
     def test_formula(self): self.assertEqual(p.safe('=1'),"'=1")
     def test_stale(self):
         with self.assertRaises(ValueError):p.validate({'id':'a','fingerprint':'new'},{'id':'a','fingerprint':'old'})

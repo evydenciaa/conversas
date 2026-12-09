@@ -18,7 +18,7 @@ def config(): return read(ROOT/'config.local.json')
 def extract():
     import base64
     c=config()
-    if not(c['release_verified'] and c['bootstrap_readonly_verified'] and c['account_id']>0 and c['first_stage_by_campaign']): raise ValueError('Validate release, bootstrap, account and stages first')
+    if not(c['release_verified'] and c['bootstrap_readonly_verified'] and c.get('query_plan_verified') and c.get('timezone_verified') and c['account_id']>0 and c['first_stage_by_campaign']): raise ValueError('Validate release, bootstrap, account and stages first')
     host=c['ssh_host']
     if not re.fullmatch(r'[a-zA-Z0-9_.@-]+',host) or host.startswith('-'): raise ValueError('Invalid SSH alias')
     if not c['crm_path'].startswith('/'): raise ValueError('Absolute CRM path required')
@@ -28,7 +28,7 @@ def extract():
     with tempfile.NamedTemporaryFile(dir=PRIVATE,delete=False) as f:
         name=f.name
         try:
-            subprocess.run(['ssh','-o','StrictHostKeyChecking=yes','-o','BatchMode=yes',host,cmd],input=(ROOT/'scripts/extract.php').read_bytes(),stdout=f,check=True)
+            subprocess.run(['ssh','-o','StrictHostKeyChecking=yes','-o','BatchMode=yes',host,cmd],input=(ROOT/'scripts/extract.php').read_bytes(),stdout=f,check=True,timeout=int(c.get('ssh_timeout_seconds',1800)))
             f.close()
             load(Path(name))
             os.replace(name,PRIVATE/'snapshot.jsonl')
@@ -65,13 +65,28 @@ def make_batch(phone,m,f,meta):
     if not key.exists():
         with key.open('xb') as fh: fh.write(os.urandom(32))
     ident=hmac.new(key.read_bytes(),phone.encode(),hashlib.sha256).hexdigest()[:24]
-    facts={k:v for k,v in f.items() if k not in ('phone','kind')}
-    batch={'id':ident,'version':2,'messages':[{k:(minimize(v) if k=='text' else v) for k,v in x.items() if k in ('id','at','direction','text','button','type','intent','reference','source','receipt')} for x in m],'facts':facts,'outbound_complete':meta['outbound_complete'],'proposal_history_complete':meta['proposal_history_complete'],'ad_phrases':meta.get('ad_phrases',[])}
+    # Commercial evidence stays in local snapshot, not in the semantic prompt.
+    # Semantic cache depends on text, source, rubric and coverage, not changing job IDs.
+    names=sorted({x.get('name','').strip() for x in m if x.get('direction')=='in' and x.get('name','').strip()},key=len,reverse=True)
+    messages=[]
+    for x in m:
+        y={k:v for k,v in x.items() if k in ('id','at','direction','text','button','type','intent','source','receipt','ad_hints','status_reply') and v not in (None,'',[],False)}
+        y['id']=x['id']; y['at']=x['at']; y['direction']=x['direction']
+        if 'text' in y:
+            t=minimize(y['text'])
+            for n in names:
+                if len(n)>=4:t=re.sub(re.escape(n),'[nome]',t,flags=re.IGNORECASE)
+            y['text']=t
+        messages.append(y)
+    rubric=ROOT/'.agents/skills/classificar-conversas/references/rubrica.md'
+    batch={'id':ident,'version':3,'rubric_hash':hashlib.sha256(rubric.read_bytes()).hexdigest(),'messages':messages,'outbound_complete':meta['outbound_complete'],'ad_phrases':meta.get('ad_phrases',[])}
     batch['fingerprint']=digest(batch)
     return batch
 def validate(b,a):
     if a.get('id')!=b['id'] or a.get('fingerprint')!=b['fingerprint']: raise ValueError('Stale classification')
     if a.get('natal_interest') not in ('yes','no','uncertain') or a.get('origin') not in ('confirmed','probable','unknown') or a.get('confidence') not in ('high','medium','low') or type(a.get('limbo')) is not bool or not isinstance(a.get('summary'),str):raise ValueError('Invalid classification')
+    if a['origin']=='confirmed' and not any(x.get('ad_confirmed') is True for x in b['messages']):raise ValueError('Unverified advertising attribution')
+    if len(a['summary'])>500:raise ValueError('Summary too long')
     m={x['id']:x for x in b['messages']}
     for i in a['intent_ids']:
         if i not in m or m[i]['direction']!='in':raise ValueError('Invalid intent ID')
@@ -80,7 +95,7 @@ def validate(b,a):
         if i not in m or m[i]['direction']!='in' or q['state'] not in ('answered','partial','wrong','no_visible_reply','uncertain'):raise ValueError('Invalid question')
         if q['state'] in ('answered','partial','wrong') and not q['answer_ids']:raise ValueError('Missing response evidence')
         for j in q['answer_ids']:
-            if j not in m or m[j]['direction']!='out' or event_key(m[j])<=event_key(m[i]):raise ValueError('Invalid answer evidence')
+            if j not in m or m[j]['direction']!='out' or datetime.fromisoformat(m[j]['at'])<datetime.fromisoformat(m[i]['at']) or (datetime.fromisoformat(m[j]['at'])==datetime.fromisoformat(m[i]['at']) and (m[j].get('source')!=m[i].get('source') or event_key(m[j])<=event_key(m[i]))):raise ValueError('Invalid answer evidence')
     return a
 def prepare():
     if not config()['model_processing_authorized']:raise ValueError('Model processing authorization not verified')
@@ -92,6 +107,71 @@ def prepare():
         except (OSError,ValueError,KeyError,TypeError):pass
         write(p/(b['id']+'.json'),b)
     print('Pending:',len(list(p.glob('*.json'))))
+    status()
+def pending_files():
+    return sorted((PRIVATE/'pending').glob('*.json'))
+def status():
+    p=pending_files()
+    print(json.dumps({'pending':len(p),'pending_bytes':sum(x.stat().st_size for x in p),'answers':len(list((PRIVATE/'answers').glob('*.json')))},ensure_ascii=False))
+def next_packet():
+    """Prepare only the next bounded packet; no customer content printed to terminal."""
+    c=config()
+    if not c['model_processing_authorized']:raise ValueError('Model processing authorization not verified')
+    cap=min(38000,max(1000,int(c.get('packet_max_chars',20000))))
+    count=max(1,min(25,int(c.get('packet_max_contacts',8))))
+    chosen=[];total=0
+    for p in pending_files():
+        b=read(p);a=PRIVATE/'answers'/p.name
+        try:validate(b,read(a));continue
+        except (OSError,ValueError,KeyError,TypeError):pass
+        # Compact encoding is an approximate character budget, not token accounting.
+        chars=len(json.dumps(b,ensure_ascii=False,separators=(',',':')))
+        if not chosen and chars>cap:
+            print(json.dumps({'oversize':p.name,'chars':chars,'instruction':'Read this one conversation in chronological chunks; retain all question IDs. Save individual answer then run accept.'}))
+            return
+        if chosen and (total+chars>cap or len(chosen)>=count):break
+        chosen.append(b);total+=chars
+    if not chosen:print('No pending classifications');return
+    packet={'version':3,'contacts':chosen}
+    packet['packet_id']=digest([b['fingerprint'] for b in chosen])
+    path=PRIVATE/'packet.json'
+    path.write_text(json.dumps(packet,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+    print(json.dumps({'path':str(path.relative_to(ROOT)),'packet_id':packet['packet_id'],'contacts':len(chosen),'approx_chars':total}))
+def accept():
+    """Validate packet before checkpointing; accept oversize individual answers too."""
+    response=PRIVATE/'packet.answers.json'
+    if response.exists():
+        pack=read(PRIVATE/'packet.json');r=read(response)
+        if r.get('packet_id')!=pack['packet_id']:raise ValueError('Packet mismatch')
+        arr=r['answers'];byid={a['id']:a for a in arr};expected={b['id']:b for b in pack['contacts']}
+        if len(arr)!=len(byid) or set(byid)!=set(expected):raise ValueError('Incomplete or duplicate packet answers')
+        for i,b in expected.items():
+            live=read(PRIVATE/'pending'/(i+'.json'))
+            validate(live,byid[i])
+        for i,a in byid.items():write(PRIVATE/'answers'/(i+'.json'),a)
+        response.unlink()
+    for p in pending_files():
+        try:validate(read(p),read(PRIVATE/'answers'/p.name))
+        except (OSError,ValueError,KeyError,TypeError):continue
+        p.unlink()
+    status()
+def request_relation(b,a,f):
+    ids=set(a['intent_ids'])
+    requests=[x for x in b['messages'] if x['direction']=='in' and (x['id'] in ids or x.get('button')=='btnNatal' or x.get('intent')=='btnNatal')]
+    if not requests:return 'not_observed'
+    last=max(datetime.fromisoformat(x['at']) for x in requests)
+    before=after=unknown=False
+    for i in f['items']:
+        positive=bool(i.get('delivered_at') or i.get('read_at') or (i.get('provider_message_id') and (i.get('accepted_at') or i.get('sent_at')) and not i.get('failed_at')))
+        if not positive:continue
+        if not i.get('submitted_at'):unknown=True;continue
+        t=datetime.fromisoformat(i['submitted_at'])
+        if t>last:after=True
+        elif t<last:before=True
+        else:unknown=True
+    if after:return 'after'
+    if unknown:return 'uncertain'
+    return 'before' if before else 'not_observed'
 def technical(b):
     f=b['facts'];items=f['items']
     if any(x.get('read_at') or x.get('delivered_at') for x in items):return 'Entrega comprovada'
@@ -107,9 +187,12 @@ def build():
     rows=load(PRIVATE/'snapshot.jsonl');contacts=[]
     for phone,m,f in grouped(rows):
         b=make_batch(phone,m,f,rows[0]);a=validate(b,read(PRIVATE/'answers'/(b['id']+'.json')))
-        state=technical(b)
+        state=technical({**b,'facts':f})
+        relation=request_relation(b,a,f)
         tags=[]
         if (a['natal_interest']=='yes' or any(x['direction']=='in' and (x.get('button')=='btnNatal' or x.get('intent')=='btnNatal') for x in b['messages'])) and state not in ('Entrega comprovada','Aceite do provedor','Envio registrado'):tags.append('Natal sem proposta comprovada')
+        if relation=='before':tags.append('Nova solicitação após proposta')
+        if relation=='uncertain':tags.append('Cronologia inconclusiva')
         if a['limbo']:tags.append('Limbo')
         if a['natal_interest']=='yes' and state in ('Entrega comprovada','Aceite do provedor','Envio registrado') and any(q['state']!='answered' for q in a['questions']):tags.append('Proposta anterior / dúvida pendente')
         if any(q['state'] in ('partial','wrong') for q in a['questions']):tags.append('Resposta inadequada')
@@ -118,8 +201,8 @@ def build():
         if a['origin'] in ('confirmed','probable'):tags.append('Tráfego pago '+('confirmado' if a['origin']=='confirmed' else 'provável'))
         if f['purchase']=='yes':tags.append('Comprador')
         if f['suppression']=='blocked':tags.append('Bloqueado')
-        if not b['outbound_complete'] or not b['proposal_history_complete'] or not f.get('legacy_verified') or f['purchase']=='unknown' or f['suppression']=='unknown' or f['identity'] in ('unknown','ambiguous'):tags.append('Revisão de cobertura')
-        contacts.append({'id':b['id'],'phone':phone,'name':next((x['name'] for x in reversed(m) if x['direction']=='in' and x['name']),phone),'last':m[-1]['at'],'last_text':m[-1].get('text') or m[-1].get('button') or m[-1].get('type',''),'last_in':next(x['at'] for x in reversed(m) if x['direction']=='in'),'messages':[{k:v for k,v in x.items() if k not in ('phone','name')} for x in m],'facts':b['facts'],'analysis':a,'state':state,'tags':tags})
+        if not b['outbound_complete'] or not rows[0]['proposal_history_complete'] or not f.get('legacy_verified') or f['purchase']=='unknown' or f['suppression']=='unknown' or f['identity'] in ('unknown','ambiguous'):tags.append('Revisão de cobertura')
+        contacts.append({'id':b['id'],'phone':phone,'name':next((x['name'] for x in reversed(m) if x['direction']=='in' and x['name']),phone),'last':m[-1]['at'],'last_text':m[-1].get('text') or m[-1].get('button') or m[-1].get('type',''),'last_in':next(x['at'] for x in reversed(m) if x['direction']=='in'),'messages':[{k:v for k,v in x.items() if k not in ('phone','name')} for x in m],'facts':{k:v for k,v in f.items() if k not in ('phone','kind')},'proposal_relation':relation,'analysis':a,'state':state,'tags':tags})
     render(contacts,rows[0],rows[-1],'index.html')
 def render(contacts,meta,end,name):
     contacts.sort(key=lambda x:(datetime.fromisoformat(x['last']),x['id']),reverse=True)
@@ -135,4 +218,4 @@ def demo():
     m={'as_of':'2026-12-09T12:00:00Z','outbound_complete':False,'proposal_history_complete':False,'demo':True}
     render([{'id':'demo','name':'Cliente fictício','phone':'00000000000','last':'2026-12-09T11:00:00Z','last_in':'2026-12-09T11:00:00Z','state':'Clique sem envio localizado','tags':['Natal sem proposta comprovada','Limbo','Perguntas pendentes','Revisão de cobertura'],'messages':[{'id':'1','at':'2026-12-09T11:00:00Z','direction':'in','text':'Qual o valor do ensaio de Natal?','button':'btnNatal'}],'facts':{'purchase':'unknown','suppression':'unknown','identity':'unknown','clicks':[],'dispatches':[],'items':[]},'analysis':{'origin':'unknown','summary':'Exemplo fictício de orçamento pendente.','questions':[{'question_id':'1','text':'Qual o valor?','state':'no_visible_reply','answer_ids':[],'reason':'Nenhuma resposta capturada.'}],'confidence':'medium'}}],m,{},'demo.html')
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['extract','prepare','build','demo']);globals()[p.parse_args().action]()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['extract','prepare','status','next_packet','accept','build','demo']);globals()[p.parse_args().action]()

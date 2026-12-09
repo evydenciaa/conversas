@@ -100,12 +100,12 @@ try {
   foreach($dispatches as $d){
    $stage=$cfg['first_stage_by_campaign'][(string)$d->selected_campaign_id]??null;
    if(!$stage||!$d->campaign_scheduled_id||!$d->campaign_scheduled_contact_id)continue;
-   foreach($db->table('campaign_stage_action_delivery_items as i')->join('campaign_stage_action_deliveries as d','d.id','=','i.delivery_id')->where('d.campaign_scheduled_id',$d->campaign_scheduled_id)->where('d.campaign_scheduled_contact_id',$d->campaign_scheduled_contact_id)->where('d.campaign_stage_id',$stage)->where('i.channel','whatsapp')->get(['i.id','i.status','i.provider_message_id','i.accepted_at','i.delivered_at','i.read_at','i.sent_at','i.failed_at','i.failure_category','i.outbox_status']) as $item){$item->dispatch_id=$d->id;$items[]=$item;}
+   foreach($db->table('campaign_stage_action_delivery_items as i')->join('campaign_stage_action_deliveries as d','d.id','=','i.delivery_id')->where('d.campaign_scheduled_id',$d->campaign_scheduled_id)->where('d.campaign_scheduled_contact_id',$d->campaign_scheduled_contact_id)->where('d.campaign_stage_id',$stage)->where('i.channel','whatsapp')->get(['i.id','i.status','i.provider_message_id','i.accepted_at','i.delivered_at','i.read_at','i.sent_at','i.failed_at','i.failure_category','i.outbox_status']) as $item){$item->dispatch_id=$d->id;$item->submitted_at=utc($item->sent_at??$item->accepted_at);$items[]=$item;}
   }
   foreach($legacy as $l){
    if(in_array((int)$l->contact_id,$linked,true))continue;
    $stage=$cfg['first_stage_by_campaign'][(string)$l->campaign_id]??null;if(!$stage)continue;
-   foreach($db->table('campaign_stage_action_delivery_items as i')->join('campaign_stage_action_deliveries as d','d.id','=','i.delivery_id')->where('d.campaign_scheduled_id',$l->schedule_id)->where('d.campaign_scheduled_contact_id',$l->contact_id)->where('d.campaign_stage_id',$stage)->where('i.channel','whatsapp')->get(['i.id','i.status','i.provider_message_id','i.accepted_at','i.delivered_at','i.read_at','i.sent_at','i.failed_at','i.failure_category','i.outbox_status']) as $item){$item->legacy_schedule_id=$l->schedule_id;$items[]=$item;}
+   foreach($db->table('campaign_stage_action_delivery_items as i')->join('campaign_stage_action_deliveries as d','d.id','=','i.delivery_id')->where('d.campaign_scheduled_id',$l->schedule_id)->where('d.campaign_scheduled_contact_id',$l->contact_id)->where('d.campaign_stage_id',$stage)->where('i.channel','whatsapp')->get(['i.id','i.status','i.provider_message_id','i.accepted_at','i.delivered_at','i.read_at','i.sent_at','i.failed_at','i.failure_category','i.outbox_status']) as $item){$item->legacy_schedule_id=$l->schedule_id;$item->submitted_at=utc($item->sent_at??$item->accepted_at);$items[]=$item;}
   }
   // Two different canonical commercial views: use the more conservative decision.
   $ids=app(\App\Services\Proposals\ResolveProposalCustomer::class)->exactCandidates($parsed)->modelKeys();
