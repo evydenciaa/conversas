@@ -86,16 +86,42 @@ try {
  },'i.id','id');
 
  // Structured evidence. No scheduler, recovery, or sender is invoked.
- foreach(array_keys($phones) as $phone){
-  $hash=\App\Services\Proposals\ScheduleProposal::phoneLookupHash($phone);
-  $clicks=$db->table('natal_proposal_clicks')->where('proposal_flow_id',$flow->id)->where('phone_lookup_hash',$hash)->get(['id','webhook_event_id','request_id','status','reason','proposal_dispatch_id','deadline_at','created_at'])->all();
-  $dispatches=$db->table('proposal_dispatches')->where('proposal_flow_id',$flow->id)->where('phone_lookup_hash',$hash)->get(['id','request_id','status','error_code','selected_campaign_id','campaign_scheduled_id','campaign_scheduled_contact_id','scheduled_at'])->all();
-  $intents=$db->table('proposal_intents')->where('proposal_flow_id',$flow->id)->where('phone_lookup_hash',$hash)->get(['id','request_id','state','error_code','proposal_dispatch_id','schedule_id','contact_id','first_stage_id','accepted_at','expires_at'])->all();
-  $parsed=\App\Services\Proposals\ValueObjects\BrazilMobilePhone::fromProposalInput($phone);
-  $variants=variants($parsed);
-  $legacy=$db->table('campaign_scheduled_contacts as c')->join('campaign_scheduleds as s','s.id','=','c.campaign_scheduled_id')->whereIn('c.whatsapp',$variants)->where(function($q)use($campaigns,$flow){$q->whereIn('s.campaign_id',$campaigns)->orWhere(function($q)use($flow){$q->where('s.suppression_snapshot->proposal_flow_id',$flow->id)->where('s.suppression_snapshot->proposal_flow_slug',$flow->slug)->where('s.suppression_snapshot->natal_proposal',true);});})->where(function($q){$q->whereNull('s.communication_class')->orWhere('s.communication_class','<>','operational');})->get(['c.id as contact_id','s.id as schedule_id','s.campaign_id','s.status','s.created_at'])->all();
-  $clickIds=array_map(fn($c)=>(int)$c->id,$clicks);
-  $acks=$clickIds?$db->table('natal_proposal_click_messages')->whereIn('click_id',$clickIds)->get(['id','click_id','kind','status','provider_message_id','accepted_at','delivered_at','read_at'])->all():[];
+ $seasonStart=\Carbon\Carbon::create((int)$cfg['season'],1,1,0,0,0,config('app.timezone'));
+ $seasonEnd=$seasonStart->copy()->addYear();
+ // Hash-indexed tables and mapped legacy contacts are loaded in bounded batches.
+ foreach(array_chunk(array_keys($phones),200) as $batch){
+  $hashes=[];$parsedPhones=[];$aliasOwners=[];
+  foreach($batch as $phone){
+   $hashes[$phone]=\App\Services\Proposals\ScheduleProposal::phoneLookupHash($phone);
+   $parsedPhones[$phone]=\App\Services\Proposals\ValueObjects\BrazilMobilePhone::fromProposalInput($phone);
+   foreach(variants($parsedPhones[$phone]) as $v)$aliasOwners[$v][]=$phone;
+  }
+  $clickRows=$db->table('natal_proposal_clicks')->where('proposal_flow_id',$flow->id)->whereIn('phone_lookup_hash',array_values($hashes))->where('created_at','>=',$seasonStart)->where('created_at','<',$seasonEnd)->get(['id','phone_lookup_hash','webhook_event_id','request_id','status','reason','proposal_dispatch_id','deadline_at','created_at'])->groupBy('phone_lookup_hash');
+  $dispatchRows=$db->table('proposal_dispatches')->where('proposal_flow_id',$flow->id)->whereIn('phone_lookup_hash',array_values($hashes))->where('created_at','>=',$seasonStart)->where('created_at','<',$seasonEnd)->get(['id','phone_lookup_hash','request_id','status','error_code','selected_campaign_id','campaign_scheduled_id','campaign_scheduled_contact_id','scheduled_at'])->groupBy('phone_lookup_hash');
+  $intentRows=$db->table('proposal_intents')->where('proposal_flow_id',$flow->id)->whereIn('phone_lookup_hash',array_values($hashes))->where('accepted_at','>=',$seasonStart)->where('accepted_at','<',$seasonEnd)->get(['id','phone_lookup_hash','request_id','state','error_code','proposal_dispatch_id','schedule_id','contact_id','first_stage_id','accepted_at','expires_at'])->groupBy('phone_lookup_hash');
+  $allClickIds=$clickRows->flatten(1)->pluck('id')->all();
+  $ackRows=collect();
+  foreach(array_chunk($allClickIds,500) as $idsChunk){
+   $ackRows=$ackRows->concat($db->table('natal_proposal_click_messages')->whereIn('click_id',$idsChunk)->get(['id','click_id','kind','status','provider_message_id','accepted_at','delivered_at','read_at']));
+  }
+  $ackRows=$ackRows->groupBy('click_id');
+  $legacyRows=$db->table('campaign_scheduled_contacts as c')->join('campaign_scheduleds as s','s.id','=','c.campaign_scheduled_id')->whereIn('c.whatsapp',array_map('strval',array_keys($aliasOwners)))->where('s.created_at','>=',$seasonStart)->where('s.created_at','<',$seasonEnd)->where(function($q)use($campaigns,$flow){$q->whereIn('s.campaign_id',$campaigns)->orWhere(function($q)use($flow){$q->where('s.suppression_snapshot->proposal_flow_id',$flow->id)->where('s.suppression_snapshot->proposal_flow_slug',$flow->slug)->where('s.suppression_snapshot->natal_proposal',true);});})->where(function($q){$q->whereNull('s.communication_class')->orWhere('s.communication_class','<>','operational');})->get(['c.id as contact_id','c.whatsapp','s.id as schedule_id','s.campaign_id','s.status','s.created_at'])->groupBy('whatsapp');
+  foreach($batch as $phone){
+  $hash=$hashes[$phone];$parsed=$parsedPhones[$phone];
+  $clicks=$clickRows->get($hash,collect())->map(function($row){$x=clone $row;unset($x->phone_lookup_hash);return $x;})->all();
+  $dispatches=$dispatchRows->get($hash,collect())->map(function($row){$x=clone $row;unset($x->phone_lookup_hash);return $x;})->all();
+  $intents=$intentRows->get($hash,collect())->map(function($row){$x=clone $row;unset($x->phone_lookup_hash);return $x;})->all();
+  $legacy=[];$legacyAliasAmbiguous=false;
+  foreach(variants($parsed) as $v){
+   foreach($legacyRows->get($v,collect()) as $row){
+    // Older variants are potential matches, not a definitive identity.
+    $x=clone $row;unset($x->whatsapp);
+    if(count($aliasOwners[$v]??[])>1||!in_array($v,[(string)$parsed->e164(),(string)$parsed->nationalDigits(),'55'.$parsed->nationalDigits(),'+55'.$parsed->nationalDigits()],true)){$legacyAliasAmbiguous=true;continue;}
+    $legacy[$x->contact_id]=$x;
+   }
+  }
+  $legacy=array_values($legacy);
+  $acks=[];foreach($clicks as $c){foreach($ackRows->get($c->id,collect()) as $ack)$acks[]=$ack;}
   $linked=array_map(fn($d)=>(int)$d->campaign_scheduled_contact_id,$dispatches);
   $items=[];
   foreach($dispatches as $d){
@@ -117,13 +143,14 @@ try {
    if(isset($validCustomers[$id])||($d['converted']??false))$purchased=true;
    if(!$d||$d['review_reason']!==null)$review=true;
   }
-  $identity=count($ids)>1?'ambiguous':(count($ids)===1?'unique':'not_found');
+  $identity=count($ids)>1||$legacyAliasAmbiguous?'ambiguous':(count($ids)===1?'unique':'not_found');
   $purchase=$purchased?'yes':($review?'unknown':'no');
   $human=app(\App\Services\Proposals\NatalHumanOptOutGuard::class)->check($phone,false,$ids);
   $general=app(\App\Services\Proposals\ProposalSuppressionChecker::class)->check($parsed,$flow);
   // Do not assert universal clearance for customer-scoped or unverified sources.
   $suppression=($human->isSuppressed()||$general->isSuppressed())?'blocked':'unknown';
-  emit(['kind'=>'facts','phone'=>$phone,'clicks'=>$clicks,'click_messages'=>$acks,'dispatches'=>$dispatches,'intents'=>$intents,'legacy'=>$legacy,'items'=>$items,'purchase'=>$purchase,'suppression'=>$suppression,'identity'=>$identity,'legacy_verified'=>false]);
+  emit(['kind'=>'facts','phone'=>$phone,'clicks'=>$clicks,'click_messages'=>$acks,'dispatches'=>$dispatches,'intents'=>$intents,'legacy'=>$legacy,'items'=>$items,'purchase'=>$purchase,'suppression'=>$suppression,'identity'=>$identity,'legacy_verified'=>false,'legacy_alias_ambiguous'=>$legacyAliasAmbiguous]);
+  }
  }
  emit(['kind'=>'end','emitted'=>$emitted,'excluded'=>$excluded,'unreadable'=>$unreadable,'contacts'=>count($phones),'supplemental'=>$supplemental,'outbound_scanned'=>$scanned]);
 } finally {$pdo->exec('ROLLBACK');}

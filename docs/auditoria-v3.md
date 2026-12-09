@@ -8,3 +8,6 @@ Referência CRM de5fb5e1584c69605f0b2354a5479cb0a4ee4bd7; Conversas a08836d ante
 - Ainda restam consultas comerciais por contato. Antes de grande janela, medir EXPLAIN, latência e rows examined; batch de hashes, IDs e contatos se necessário. Não afirmar performance real sem medição.
 ## Bloqueadores
 Sem alias SSH autorizado, sem configuração local validada, sem comprovação de saída manual e sem prova de supressões de todos os escopos. Não invocar availability/Doctor: CheckProposalInitialSend pode gravar cache e despachar ProbeProposalOutboundWorker. Não usar bot Colorindo como fonte genérica de mensagens sem verificar escopo e autorização. Não gerar relatório real fictício.
+
+## V3 batch comercial
+Cliques, intents, dispatches e legados agora são carregados em lotes de 200 contatos, acks em lotes de 500 IDs, com delimitação de temporada no horário validado. Aliases históricos ambíguos não são tratados como envio comprovado. Consultas de identidade, supressão e itens por execução continuam por contato/execução; EXPLAIN e piloto obrigatório. Nenhum índice ou mudança no CRM. Não certificar completude por esta refatoração.
