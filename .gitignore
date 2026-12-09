@@ -1,0 +1,11 @@
+/.private/
+/dist/
+/.env*
+!/config.example.json
+/config.local.json
+*.pem
+*.key
+*.ppk
+*.sqlite*
+__pycache__/
+*.pyc
