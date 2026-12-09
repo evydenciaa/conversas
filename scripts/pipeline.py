@@ -51,7 +51,7 @@ def grouped(rows):
     if set(msgs)!=set(facts): raise ValueError('Missing fact rows')
     for phone,m in msgs.items():
         seen=set();out=[]
-        for x in sorted(m,key=lambda x:(x['at'],int(x['id']))):
+        for x in sorted(m,key=lambda x:(datetime.fromisoformat(x['at']),int(x['id']))):
             key=x['provider_id'] or x['id']
             if key not in seen:out.append(x);seen.add(key)
         if not any(x['direction']=='in' for x in out):continue
@@ -77,7 +77,7 @@ def validate(b,a):
         if i not in m or m[i]['direction']!='in' or q['state'] not in ('answered','partial','wrong','no_visible_reply','uncertain'):raise ValueError('Invalid question')
         if q['state'] in ('answered','partial','wrong') and not q['answer_ids']:raise ValueError('Missing response evidence')
         for j in q['answer_ids']:
-            if j not in m or m[j]['direction']!='out' or m[j]['at']<m[i]['at']:raise ValueError('Invalid answer evidence')
+            if j not in m or m[j]['direction']!='out' or (datetime.fromisoformat(m[j]['at']),int(j))<=(datetime.fromisoformat(m[i]['at']),int(i)):raise ValueError('Invalid answer evidence')
     return a
 def prepare():
     if not config()['model_processing_authorized']:raise ValueError('Model processing authorization not verified')
@@ -94,10 +94,10 @@ def technical(b):
     if any(x.get('read_at') or x.get('delivered_at') for x in items):return 'Entrega comprovada'
     if any(x.get('accepted_at') and x.get('provider_message_id') for x in items):return 'Aceite do provedor'
     if any(x.get('status')=='unknown' or x.get('outbox_status')=='submitting' or x.get('failure_category')=='provider_outcome_unknown' for x in items):return 'Envio inconclusivo'
-    if any(x.get('sent_at') for x in items):return 'Envio registrado'
+    if any(x.get('sent_at') and x.get('provider_message_id') and not x.get('failed_at') for x in items):return 'Envio registrado'
     if any(x.get('state') in ('failed','expired') for x in f.get('intents',[])) or any(x.get('status') in ('failed','expired') for x in f['dispatches']) or any(x.get('status')=='review' for x in f['clicks']):return 'Falha / revisão'
-    if any(x.get('status')=='scheduled' for x in f['dispatches']) or f.get('legacy'):return 'Agendada sem envio comprovado'
     if any(x.get('state') in ('accepted','pending','processing') for x in f.get('intents',[])) or any(x.get('status') in ('pending','processing') for x in f['clicks']):return 'Processamento pendente'
+    if any(x.get('status')=='scheduled' for x in f['dispatches']) or f.get('legacy'):return 'Agendada sem envio comprovado'
     if any(x.get('button')=='btnNatal' or x.get('intent')=='btnNatal' for x in b['messages']):return 'Clique sem envio localizado'
     return 'Sem proposta localizada'
 def build():
@@ -108,16 +108,18 @@ def build():
         tags=[]
         if (a['natal_interest']=='yes' or any(x['direction']=='in' and (x.get('button')=='btnNatal' or x.get('intent')=='btnNatal') for x in b['messages'])) and state not in ('Entrega comprovada','Aceite do provedor','Envio registrado'):tags.append('Natal sem proposta comprovada')
         if a['limbo']:tags.append('Limbo')
+        if a['natal_interest']=='yes' and state in ('Entrega comprovada','Aceite do provedor','Envio registrado') and any(q['state']!='answered' for q in a['questions']):tags.append('Proposta anterior / dúvida pendente')
         if any(q['state'] in ('partial','wrong') for q in a['questions']):tags.append('Resposta inadequada')
         if any(x['direction']=='in' and (x.get('button')=='btnNatal' or x.get('intent')=='btnNatal') for x in b['messages']) and state=='Clique sem envio localizado':tags.append('Clique sem envio localizado')
         if any(q['state']!='answered' for q in a['questions']):tags.append('Perguntas pendentes')
+        if a['origin'] in ('confirmed','probable'):tags.append('Tráfego pago '+('confirmado' if a['origin']=='confirmed' else 'provável'))
         if f['purchase']=='yes':tags.append('Comprador')
         if f['suppression']=='blocked':tags.append('Bloqueado')
         if not b['outbound_complete'] or not b['proposal_history_complete'] or not f.get('legacy_verified') or f['purchase']=='unknown' or f['suppression']=='unknown' or f['identity'] in ('unknown','ambiguous'):tags.append('Revisão de cobertura')
-        contacts.append({'id':b['id'],'phone':phone,'name':next((x['name'] for x in reversed(m) if x['direction']=='in' and x['name']),phone),'last':m[-1]['at'],'last_text':m[-1].get('text') or m[-1].get('button') or m[-1].get('type',''),'last_in':max(x['at'] for x in m if x['direction']=='in'),'messages':[{k:v for k,v in x.items() if k not in ('phone','name')} for x in m],'facts':b['facts'],'analysis':a,'state':state,'tags':tags})
+        contacts.append({'id':b['id'],'phone':phone,'name':next((x['name'] for x in reversed(m) if x['direction']=='in' and x['name']),phone),'last':m[-1]['at'],'last_text':m[-1].get('text') or m[-1].get('button') or m[-1].get('type',''),'last_in':next(x['at'] for x in reversed(m) if x['direction']=='in'),'messages':[{k:v for k,v in x.items() if k not in ('phone','name')} for x in m],'facts':b['facts'],'analysis':a,'state':state,'tags':tags})
     render(contacts,rows[0],rows[-1],'index.html')
 def render(contacts,meta,end,name):
-    contacts.sort(key=lambda x:(x['last'],x['id']),reverse=True)
+    contacts.sort(key=lambda x:(datetime.fromisoformat(x['last']),x['id']),reverse=True)
     payload=json.dumps({'contacts':contacts,'meta':meta,'coverage':end},ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
     page=(ROOT/'portal/template.html').read_text(encoding='utf-8').replace('__DATA__',payload,1)
     DIST.mkdir(exist_ok=True);tmp=DIST/(name+'.tmp');tmp.write_text(page,encoding='utf-8');os.replace(tmp,DIST/name)

@@ -7,6 +7,7 @@ require 'vendor/autoload.php';
 $app=require 'bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 $db=Illuminate\Support\Facades\DB::connection();
+$db->useWriteConnectionWhenReading(true); // same PDO for all SELECTs; actual user must be read-only
 $pdo=$db->getPdo();
 $pdo->exec("SET SESSION TRANSACTION READ ONLY");
 $pdo->exec("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
@@ -25,7 +26,7 @@ try {
  $validCustomers=array_fill_keys(app(\App\Services\Reports\NatalValidOrdersQuery::class)->getValidCustomerIds(\Carbon\CarbonImmutable::instance($cut), (int)$cfg['season'], 'natal'),true);
  $q=\App\Models\ProviderWebhookEvent::query()->where('provider','zapi')->where('channel','whatsapp')->where('event_type','ReceivedCallback')->where('integration_account_id',$account)->where('received_at','>=',$since)->where('received_at','<=',$cut);
  $n=(clone $q)->count(); if ($n>(int)$cfg['max_events']) throw new RuntimeException('event cap exceeded');
- emit(['kind'=>'meta','as_of'=>$cut->toIso8601String(),'since'=>$since->toIso8601String(),'events'=>$n,'outbound_complete'=>(bool)$cfg['outbound_complete'],'proposal_history_complete'=>(bool)$cfg['proposal_history_complete'],'ad_phrases'=>$cfg['ad_phrases']??[]]);
+ emit(['kind'=>'meta','as_of'=>$cut->toIso8601String(),'since'=>$since->toIso8601String(),'events'=>$n,'outbound_complete'=>(bool)$cfg['outbound_complete'],'proposal_history_complete'=>(bool)$cfg['proposal_history_complete'],'ad_phrases'=>$cfg['ad_phrases']??[],'account_id'=>$account]);
  $phones=[];$excluded=0;$unreadable=0;$emitted=0;
  $q->select(['id','integration_account_id','provider_message_id','occurred_at','received_at','processing_status','payload_redacted','payload_encrypted'])->chunkById(250,function($rows) use (&$phones,&$excluded,&$unreadable,&$emitted,$instance){
   foreach($rows as $e){
