@@ -1,0 +1,29 @@
+# Contrato operacional
+
+## Fontes
+Inbox durável provider_webhook_events: ReceivedCallback (text.message, buttonReply.buttonId ou buttonsResponseMessage.buttonId), payload criptografado recuperado pelo cast Laravel instalado. Redacted sozinho não contém texto. Incluir orphan/failed/ignored legítimos. Excluir grupos/newsletters/status técnicos e mensagens waiting; fromMe quando disponível é outbound. Identificar conta e instância. Dedupe por conta/messageId; occurred_at, fallback received_at. Cobertura outbound manual é desconhecida até prova contrária.
+
+Cruzar natal_proposal_clicks (webhook_event_id e request_id, status, reason, deadline), natal_proposal_click_messages (ack não é proposta), proposal_intents, proposal_dispatches, proposal_flows, campaign_scheduleds/contacts e delivery_items/deliveries; conferir fontes legadas. Usar primeira etapa verificada por campanha e itens relevantes, não qualquer envio de campanha. Aceite com ID de provedor não é entrega; falha/unknown/submitting não autorizam reenvio. Reconciliar por telefone normalizado e solicitação; clique deduplicado pode ter despacho anterior. NatalValidOrdersQuery e ResolveProposalCustomer para compras e identidade; supressões canônicas para contato. Se cobertura legada ou supressões não verificadas, marcar revisão. A versão inicial não prova completude de registros legados ou textos enviados fora do CRM; o agente deve confirmar e ampliar fontes localmente se necessário.
+
+## Formato dos lotes
+Um arquivo por telefone (ID pseudônimo estável), hash sobre versão, mensagens e fatos. Mensagens têm id, at UTC ISO, direction, text, button e tipo. O agente grava .private/answers/<id>.json:
+    {
+      "id": "copiar do lote",
+      "fingerprint": "copiar do lote",
+      "natal_interest": "yes|no|uncertain",
+      "origin": "confirmed|probable|unknown",
+      "intent_ids": ["id de mensagem recebida"],
+      "summary": "Resumo curto, sem dados identificáveis",
+      "questions": [
+        {"question_id":"id recebido","text":"pergunta ou pedido resumido",
+         "state":"answered|partial|wrong|no_visible_reply|uncertain",
+         "answer_ids":["ids outbound posteriores"],
+         "reason":"justificativa com base no contexto"}
+      ],
+      "limbo": true,
+      "confidence": "high|medium|low"
+    }
+Use arrays vazios quando apropriado. Perguntas múltiplas no mesmo evento podem ter mesmo question_id, textos distintos. Para answered, partial, wrong, exigir evidência posterior; para wrong, explicar contradição verificável. Se ausência de resposta visível e cobertura outbound incompleta, mostrar explicitamente a limitação. Não inventar resposta. limbo indica pendência plausível, não certeza. O pipeline calcula flags técnicas separadamente da IA e não deixa a IA alterar compra ou envio. Não classificar como sem proposta comprovada quando histórico não coberto.
+
+## Atualização
+Snapshot inteiro do período configurado, com corte fixo. Cada execução reavalia fatos para todos os telefones encontrados; consultas por lotes limitados. Hash permite reaproveitar análises idênticas. Registros tardios podem aparecer no próximo snapshot. Se o volume exceder limite, dividir janela ou ampliar cuidadosamente após EXPLAIN, sem truncar silenciosamente. Snapshot em múltiplas transações não é atomicamente consistente: janela e horários registrados, revalidar casos antes de agir. A consulta por candidato inclui todo histórico de proposta da temporada, não apenas período da conversa. Não confundir falta de registro com falta de envio.

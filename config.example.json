@@ -1,0 +1,19 @@
+{
+  "ssh_host": "crm-readonly",
+  "crm_path": "/CAMINHO/ABSOLUTO/laravel",
+  "php": "php",
+  "account_id": 0,
+  "since": "2026-01-01T00:00:00-03:00",
+  "season": 2026,
+  "flow_slug": "natal",
+  "button_id": "btnNatal",
+  "first_stage_by_campaign": {},
+  "release_verified": false,
+  "bootstrap_readonly_verified": false,
+  "proposal_history_complete": false,
+  "outbound_complete": false,
+  "model_processing_authorized": false,
+  "ad_phrases": [],
+  "batch_size": 25,
+  "max_events": 100000
+}
