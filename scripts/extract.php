@@ -1,0 +1,55 @@
+<?php
+// Executed via stdin on the authorized host. No remote file installation.
+declare(strict_types=1);
+$cfg=json_decode(base64_decode($argv[1]??'',true)?:'',true,512,JSON_THROW_ON_ERROR);
+if (!$cfg['release_verified'] || !$cfg['bootstrap_readonly_verified']) exit(2);
+require 'vendor/autoload.php';
+$app=require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$db=Illuminate\Support\Facades\DB::connection();
+$pdo=$db->getPdo();
+$pdo->exec("SET SESSION TRANSACTION READ ONLY");
+$pdo->exec("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+function emit(array $x):void {echo json_encode($x,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE|JSON_THROW_ON_ERROR)."\n";}
+function utc($v):?string {return $v?\Carbon\Carbon::parse($v)->utc()->toIso8601String():null;}
+try {
+ $cut=\Carbon\Carbon::now('UTC');
+ $since=\Carbon\Carbon::parse($cfg['since'])->utc();
+ $flow=$db->table('proposal_flows')->where('slug',$cfg['flow_slug'])->sole();
+ $campaigns=array_map('intval',array_keys($cfg['first_stage_by_campaign']));
+ if (!in_array((int)$flow->with_name_campaign_id,$campaigns,true)||!in_array((int)$flow->without_name_campaign_id,$campaigns,true)) throw new RuntimeException('campaign mapping missing');
+ $account=(int)$cfg['account_id'];
+ $q=\App\Models\ProviderWebhookEvent::query()->where('provider','zapi')->where('channel','whatsapp')->where('event_type','ReceivedCallback')->where('integration_account_id',$account)->where('received_at','>=',$since)->where('received_at','<=',$cut);
+ $n=(clone $q)->count(); if ($n>(int)$cfg['max_events']) throw new RuntimeException('event cap exceeded');
+ emit(['kind'=>'meta','as_of'=>$cut->toIso8601String(),'since'=>$since->toIso8601String(),'events'=>$n,'outbound_complete'=>(bool)$cfg['outbound_complete'],'proposal_history_complete'=>(bool)$cfg['proposal_history_complete'],'ad_phrases'=>$cfg['ad_phrases']??[]]);
+ $phones=[];$excluded=0;$unreadable=0;$emitted=0;
+ $q->select(['id','integration_account_id','provider_message_id','occurred_at','received_at','processing_status','payload_redacted','payload_encrypted'])->chunkById(250,function($rows) use (&$phones,&$excluded,&$unreadable,&$emitted){
+  foreach($rows as $e){
+   try {$p=$e->payload_encrypted;} catch(Throwable $t){$unreadable++;continue;}
+   if(!is_array($p)){$unreadable++;continue;}
+   foreach(['isGroup','isNewsletter','waitingMessage','isStatusReply'] as $flag) if(filter_var($p[$flag]??false,FILTER_VALIDATE_BOOLEAN)){$excluded++;continue 2;}
+   $raw=(string)($p['phone']??''); if(!preg_match('/^[+0-9 ()-]+$/D',$raw)){$excluded++;continue;}
+   $phone=\App\Services\Proposals\ValueObjects\BrazilMobilePhone::fromProposalInput($raw);
+   if(!$phone->isReady()){$excluded++;continue;}
+   $number=(string)$phone->e164();$phones[$number]=true;
+   $button=data_get($p,'buttonReply.buttonId')??data_get($p,'buttonsResponseMessage.buttonId');
+   emit(['kind'=>'message','phone'=>$number,'name'=>(string)($p['senderName']??''),'id'=>(string)$e->id,'provider_id'=>(string)$e->provider_message_id,'at'=>utc($e->occurred_at??$e->received_at),'direction'=>filter_var($p['fromMe']??false,FILTER_VALIDATE_BOOLEAN)?'out':'in','text'=>(string)data_get($p,'text.message',''),'button'=>is_string($button)?$button:null,'type'=>data_get($e->payload_redacted,'message_type','unknown'),'status'=>$e->processing_status,'intent'=>data_get($e->payload_redacted,'chatbot_intent')]);$emitted++;
+  }
+ });
+ // Structured evidence. No scheduler, recovery, or sender is invoked.
+ foreach(array_keys($phones) as $phone){
+  $hash=\App\Services\Proposals\ScheduleProposal::phoneLookupHash($phone);
+  $clicks=$db->table('natal_proposal_clicks')->where('proposal_flow_id',$flow->id)->where('phone_lookup_hash',$hash)->get(['id','webhook_event_id','request_id','status','reason','proposal_dispatch_id','deadline_at','created_at'])->all();
+  $dispatches=$db->table('proposal_dispatches')->where('proposal_flow_id',$flow->id)->where('phone_lookup_hash',$hash)->get(['id','request_id','status','error_code','selected_campaign_id','campaign_scheduled_id','campaign_scheduled_contact_id','scheduled_at'])->all();
+  $items=[];
+  foreach($dispatches as $d){
+   $stage=$cfg['first_stage_by_campaign'][(string)$d->selected_campaign_id]??null;
+   if(!$stage||!$d->campaign_scheduled_id||!$d->campaign_scheduled_contact_id)continue;
+   foreach($db->table('campaign_stage_action_delivery_items as i')->join('campaign_stage_action_deliveries as d','d.id','=','i.delivery_id')->where('d.campaign_scheduled_id',$d->campaign_scheduled_id)->where('d.campaign_scheduled_contact_id',$d->campaign_scheduled_contact_id)->where('d.campaign_stage_id',$stage)->where('i.channel','whatsapp')->get(['i.id','i.status','i.provider_message_id','i.accepted_at','i.delivered_at','i.read_at','i.sent_at','i.failed_at','i.failure_category','i.outbox_status']) as $item){$item->dispatch_id=$d->id;$items[]=$item;}
+  }
+  // Deliberately unknown until canonical purchase, identity, suppression and legacy
+  // adapters have been verified against the installed release by the workspace agent.
+  emit(['kind'=>'facts','phone'=>$phone,'clicks'=>$clicks,'dispatches'=>$dispatches,'items'=>$items,'purchase'=>'unknown','suppression'=>'unknown','identity'=>'unknown','legacy_verified'=>false]);
+ }
+ emit(['kind'=>'end','emitted'=>$emitted,'excluded'=>$excluded,'unreadable'=>$unreadable,'contacts'=>count($phones)]);
+} finally {$pdo->exec('ROLLBACK');}
