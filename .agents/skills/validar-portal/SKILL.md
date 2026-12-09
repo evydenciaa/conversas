@@ -1,5 +1,5 @@
 ---
 name: validar-portal
-description: Valida snapshot, resultados da IA, filtros e interface gerencial local com dados fictícios e auditoria autorizada. Não publicar relatórios.
+description: Valida portal e regressões com fixtures fictícias; não publicar dados reais.
 ---
-Execute python -m unittest discover -s tests e python scripts/pipeline.py demo. Confirme dados reais apenas no ambiente autorizado. Confira: clique sem despacho; ack; proposta antes/depois do pedido; itens parciais; falha/unknown; comprador; opt-out; identidade ambígua; outbound incompleto; áudio; ordenação e filtros. Valide o HTML no navegador, sem recursos externos. Confira git status e git check-ignore .private/ dist/ config.local.json. Não declare teste não executado como aprovado. Entregue caminho local e limites.
+Execute python -m unittest discover -s tests e python scripts/pipeline.py demo. Verifique filtros, sanfona, ordenação Brasília, ausência de recursos externos, comprador/opt-out e nova solicitação após proposta. Verifique cobertura e contagens do snapshot real sem expor conteúdo. git status e git check-ignore .private/ dist/ config.local.json. Não confundir testes escritos com executados.

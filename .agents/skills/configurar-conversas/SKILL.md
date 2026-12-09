@@ -1,9 +1,5 @@
 ---
 name: configurar-conversas
-description: Primeira execução ou mudança de release do CRM; valida ambiente local, SSH, cobertura e mapeamento de campanhas. Não usar para enviar mensagens ou alterar produção.
+description: Preflight inicial ou mudança de release; valida SSH, schema, timezone e custo SQL. Não usar em atualização rotineira.
 ---
-1. Leia AGENTS.md, [contrato](../../../docs/contract.md) e [mapa CRM](../../../docs/crm-evidence.md).
-2. Confirme a autorização do operador, host key e usuário restrito; valide versão/release, bootstrap, conexão somente leitura e timezone. Não copie segredos.
-3. Revise o extrator e adapte apenas arquivos locais quando o schema divergir. Confirme instância, índices, histórico, campanhas e itens que realmente representam proposta. Identifique fontes de saída e legados. Não marque cobertura como completa sem prova.
-4. Crie config.local.json a partir do exemplo. Registre evidências sanitizadas em .private/preflight.md. Confirme política de processamento pelo modelo.
-5. Execute testes e demo. Se aprovado, use atualizar-conversas. Caso contrário, informe bloqueio; não tente corrigir a VPS.
+Leia [gates V3](../../../docs/auditoria-v3.md) e [fontes CRM](../../../docs/crm-evidence.md). Valide descoberta de customizações no workspace Conversas. Obtenha alias SSH autorizado, caminho e usuário MySQL SELECT-only; não adivinhe. Inspecione release e bootstrap sem efeitos colaterais, SHOW GRANTS e EXPLAIN de todas as famílias de consultas. Verifique timezone e campanhas/itens reais. Se custo alto, refatore localmente antes da extração. Grave evidências sanitizadas em .private/preflight.md e config.local.json conforme exemplo; flags só após prova. Confirme autorização para processamento nativo. Rode testes e demo; se aprovado use atualizar-conversas. Se bloqueado, faça somente melhorias locais e informe o acesso que falta.

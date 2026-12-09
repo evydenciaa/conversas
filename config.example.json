@@ -19,6 +19,7 @@
   "query_plan_verified": false,
   "timezone_verified": false,
   "max_outbound_rows": 100000,
-  "packet_max_chars": 20000,
-  "packet_max_contacts": 8
+  "packet_max_contacts": 8,
+  "packet_max_bytes": 20000,
+  "ssh_timeout_seconds": 1800
 }

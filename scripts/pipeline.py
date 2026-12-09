@@ -70,7 +70,7 @@ def make_batch(phone,m,f,meta):
     names=sorted({x.get('name','').strip() for x in m if x.get('direction')=='in' and x.get('name','').strip()},key=len,reverse=True)
     messages=[]
     for x in m:
-        y={k:v for k,v in x.items() if k in ('id','at','direction','text','button','type','intent','source','receipt','ad_hints','status_reply') and v not in (None,'',[],False)}
+        y={k:v for k,v in x.items() if k in ('id','at','direction','text','button','type','intent','source','receipt','ad_hints','ad_confirmed','status_reply') and v not in (None,'',[],False)}
         y['id']=x['id']; y['at']=x['at']; y['direction']=x['direction']
         if 'text' in y:
             t=minimize(y['text'])
@@ -99,17 +99,26 @@ def validate(b,a):
     return a
 def prepare():
     if not config()['model_processing_authorized']:raise ValueError('Model processing authorization not verified')
+    if (PRIVATE/'packet.answers.json').exists():raise ValueError('Run accept before preparing a new snapshot')
     rows=load(PRIVATE/'snapshot.jsonl');p=PRIVATE/'pending';p.mkdir(parents=True,exist_ok=True)
+    queue=[]
     for old in p.glob('*.json'):old.unlink()
     for phone,m,f in grouped(rows):
         b=make_batch(phone,m,f,rows[0]);ap=PRIVATE/'answers'/(b['id']+'.json')
         try:validate(b,read(ap));continue
         except (OSError,ValueError,KeyError,TypeError):pass
         write(p/(b['id']+'.json'),b)
+        queue.append((any(x.get('button')=='btnNatal' and x['direction']=='in' for x in m),max(x['at'] for x in m if x['direction']=='in'),b['id']))
+    queue.sort(reverse=True)
+    write(PRIVATE/'queue.json',[x[2] for x in queue])
     print('Pending:',len(list(p.glob('*.json'))))
     status()
 def pending_files():
-    return sorted((PRIVATE/'pending').glob('*.json'))
+    folder=PRIVATE/'pending'; files={p.stem:p for p in folder.glob('*.json')}
+    try: order=read(PRIVATE/'queue.json')
+    except OSError: order=[]
+    result=[files.pop(i) for i in order if i in files]
+    return result+sorted(files.values())
 def status():
     p=pending_files()
     print(json.dumps({'pending':len(p),'pending_bytes':sum(x.stat().st_size for x in p),'answers':len(list((PRIVATE/'answers').glob('*.json')))},ensure_ascii=False))
@@ -117,26 +126,34 @@ def next_packet():
     """Prepare only the next bounded packet; no customer content printed to terminal."""
     c=config()
     if not c['model_processing_authorized']:raise ValueError('Model processing authorization not verified')
-    cap=min(38000,max(1000,int(c.get('packet_max_chars',20000))))
+    if (PRIVATE/'packet.answers.json').exists():raise ValueError('Run accept before next_packet')
+    cap=min(38000,max(1000,int(c.get('packet_max_bytes',20000))))
     count=max(1,min(25,int(c.get('packet_max_contacts',8))))
-    chosen=[];total=0
+    chosen=[];total=0;shared=None
     for p in pending_files():
         b=read(p);a=PRIVATE/'answers'/p.name
         try:validate(b,read(a));continue
         except (OSError,ValueError,KeyError,TypeError):pass
-        # Compact encoding is an approximate character budget, not token accounting.
-        chars=len(json.dumps(b,ensure_ascii=False,separators=(',',':')))
-        if not chosen and chars>cap:
+        # Byte ceiling respects the Antigravity per-read file limit; not a token count.
+        common={k:b[k] for k in ('rubric_hash','ad_phrases','outbound_complete')}
+        if shared is None:
+            shared=common;total=len(json.dumps(shared,ensure_ascii=False).encode('utf-8'))+512
+        elif common!=shared:raise ValueError('Mixed snapshot; run prepare')
+        compact={k:v for k,v in b.items() if k not in common}
+        chars=len(json.dumps(compact,ensure_ascii=False,separators=(',',':')).encode('utf-8'))+2
+        if not chosen and total+chars>cap:
             print(json.dumps({'oversize':p.name,'chars':chars,'instruction':'Read this one conversation in chronological chunks; retain all question IDs. Save individual answer then run accept.'}))
             return
         if chosen and (total+chars>cap or len(chosen)>=count):break
-        chosen.append(b);total+=chars
+        chosen.append(compact);total+=chars
     if not chosen:print('No pending classifications');return
-    packet={'version':3,'contacts':chosen}
+    packet={'version':3,'shared':shared,'contacts':chosen}
     packet['packet_id']=digest([b['fingerprint'] for b in chosen])
     path=PRIVATE/'packet.json'
-    path.write_text(json.dumps(packet,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
-    print(json.dumps({'path':str(path.relative_to(ROOT)),'packet_id':packet['packet_id'],'contacts':len(chosen),'approx_chars':total}))
+    encoded=json.dumps(packet,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+    if len(encoded)>cap:raise ValueError('Packet exceeds byte budget')
+    path.write_bytes(encoded)
+    print(json.dumps({'path':str(path.relative_to(ROOT)),'packet_id':packet['packet_id'],'contacts':len(chosen),'approx_bytes':total}))
 def accept():
     """Validate packet before checkpointing; accept oversize individual answers too."""
     response=PRIVATE/'packet.answers.json'
@@ -201,7 +218,7 @@ def build():
         if a['origin'] in ('confirmed','probable'):tags.append('Tráfego pago '+('confirmado' if a['origin']=='confirmed' else 'provável'))
         if f['purchase']=='yes':tags.append('Comprador')
         if f['suppression']=='blocked':tags.append('Bloqueado')
-        if not b['outbound_complete'] or not rows[0]['proposal_history_complete'] or not f.get('legacy_verified') or f['purchase']=='unknown' or f['suppression']=='unknown' or f['identity'] in ('unknown','ambiguous'):tags.append('Revisão de cobertura')
+        if not b['outbound_complete'] or not rows[0]['proposal_history_complete'] or not f.get('legacy_verified') or f['purchase']=='unknown' or f['suppression']=='unknown' or f['identity'] in ('unknown','ambiguous') or relation=='uncertain':tags.append('Revisão de cobertura')
         contacts.append({'id':b['id'],'phone':phone,'name':next((x['name'] for x in reversed(m) if x['direction']=='in' and x['name']),phone),'last':m[-1]['at'],'last_text':m[-1].get('text') or m[-1].get('button') or m[-1].get('type',''),'last_in':next(x['at'] for x in reversed(m) if x['direction']=='in'),'messages':[{k:v for k,v in x.items() if k not in ('phone','name')} for x in m],'facts':{k:v for k,v in f.items() if k not in ('phone','kind')},'proposal_relation':relation,'analysis':a,'state':state,'tags':tags})
     render(contacts,rows[0],rows[-1],'index.html')
 def render(contacts,meta,end,name):

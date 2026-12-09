@@ -17,7 +17,7 @@ function eventTime($e,array $p,$cut):string {
  $v=$p['momment']??data_get($e->payload_redacted,'momment');
  if(is_numeric($v)&&(int)$v>0){
   $r=(int)$v;$ms=$r>=100000000000000000?intdiv($r,1000000):($r>=100000000000000?intdiv($r,1000):($r>=100000000000?$r:$r*1000));
-  try{$t=\Carbon\Carbon::createFromTimestampMs($ms,'UTC');if($t->year>=2000&&$t->lte($cut->copy()->addMinutes(10)))return $t->toIso8601String();}catch(Throwable $ignored){}
+  try{$t=\Carbon\Carbon::createFromTimestampMs($ms,'UTC');if($t->year>=2000&&$t->lte($cut))return $t->toIso8601String();}catch(Throwable $ignored){}
  }
  return \Carbon\Carbon::parse($e->getRawOriginal('received_at'),'UTC')->utc()->toIso8601String();
 }
@@ -52,6 +52,7 @@ try {
    try {$p=$e->payload_encrypted;} catch(Throwable $t){$unreadable++;continue;}
    if(!is_array($p)){$unreadable++;continue;}
    if(($p['instanceId']??null)!==$instance){$excluded++;continue;}
+   if(filled($p['notification']??null)){$excluded++;continue;}
    foreach(['isGroup','isNewsletter','waitingMessage'] as $flag) if(filter_var($p[$flag]??false,FILTER_VALIDATE_BOOLEAN)){$excluded++;continue 2;}
    $raw=(string)($p['phone']??''); if(!preg_match('/^[+0-9 ()-]+$/D',$raw)){$excluded++;continue;}
    $phone=\App\Services\Proposals\ValueObjects\BrazilMobilePhone::fromProposalInput($raw);

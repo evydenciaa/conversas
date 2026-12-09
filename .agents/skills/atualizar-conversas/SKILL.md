@@ -1,10 +1,9 @@
 ---
 name: atualizar-conversas
-description: Reconsulta CRM por SSH somente leitura e regenera o portal local com análise nativa de conversas novas ou alteradas. Não usar para disparos ou deploy.
+description: Atualiza snapshot local e classifica somente conversas novas ou alteradas. Não usar para deploy ou disparos.
 ---
-# Procedimento
-1. Validar config.local.json e evidências de release. Se a configuração não existir ou a release mudar, usar configurar-conversas.
-2. Rodar python scripts/pipeline.py extract. Conferir manifesto, contagens e cobertura. Se falhar, não substituir relatório anterior.
-3. Rodar python scripts/pipeline.py prepare. Processar .private/pending em lotes usando classificar-conversas; salvar respostas por ID e fingerprint. Nunca inventar preenchimento.
-4. Rodar python scripts/pipeline.py build; falha por classificação ausente exige corrigir antes de publicar localmente.
-5. Usar validar-portal e abrir dist/index.html. Informar data de corte, contagens, pendências, cobertura e caminho. Nunca fazer upload automático.
+1. Conferir config.local.json e release autorizada; se ausente/mudou, configurar-conversas.
+2. Executar python scripts/pipeline.py extract; verificar retorno/contagens. Não substituir relatório anterior se falhar.
+3. Executar python scripts/pipeline.py prepare; se respostas pendentes de importação, executar accept antes. Use classificar-conversas apenas quando status indicar pendências.
+4. Executar python scripts/pipeline.py build e validar-portal. Abrir dist/index.html.
+Não ler fonte dos scripts nem documentação técnica repetidamente. Não reclassificar cache válido; não inventar resposta para completar lote. Reportar contagens, cobertura e caminho. Sem upload automático.

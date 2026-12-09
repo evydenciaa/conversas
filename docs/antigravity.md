@@ -1,13 +1,4 @@
-# Antigravity — organização validada na documentação
-- Regras permanentes: AGENTS.md na raiz, sem YAML.
-- Custom agents: .agents/agents/<nome>/agent.md com name, description, mainAgent e subagent.
-- Skills: .agents/skills/<nome>/SKILL.md, nome e descrição específicos; conteúdo detalhado em references/.
-- Preferir slash skill /atualizar-conversas e /configurar-conversas, sem workflow legado duplicado.
-- Revisar descoberta na instalação real antes do uso. O agente de revisão recebe apenas fixtures e código, não dados.
-
-Referências consultadas:
-https://antigravity.google/docs/rules/
-https://antigravity.google/docs/skills/
-https://antigravity.google/docs/subagents/
-https://antigravity.google/docs/customization-discovery/
-https://antigravity.google/docs/migration/workflows-to-skills/
+# Antigravity — V3
+A documentação oficial suporta ambos .agents/agents/<nome>.md e .agents/agents/<nome>/agent.md. Não duplicar agentes. Abra a raiz de Conversas, não o CRM. Verifique Customizations e token budget; recarregue skills se necessário.
+Skills têm descoberta por descrição, carregamento sob demanda e leitura de até 800 linhas/45 KiB; corpo preloaded até 24 KB; orçamento compartilhado 20k tokens, regras separadas. Preferir comandos e referências curtas, sem preload nem repetição de documentação. Revisor usa read_file (nome documentado); confirmar ferramenta no runtime. Não delegar conversas reais, não usar swarm ou sessões remotas sem autorização. Modelo nativo selecionado pelo operador, sem APIs adicionais. Começar com modelo eficiente disponível; usar modelo mais capaz apenas para revisão ambígua, se permitido. Não alegar economia percentual sem medir.
+Fontes: https://antigravity.google/docs/customization-discovery/ ; https://antigravity.google/docs/skills/ ; https://antigravity.google/docs/rules/ ; https://antigravity.google/docs/subagents/ ; https://antigravity.google/docs/migration/workflows-to-skills/

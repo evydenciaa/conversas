@@ -31,3 +31,6 @@ A cobertura de mensagens enviadas manualmente pode ser incompleta. Ausência de 
 
 ## V2
 Veja docs/antigravity.md e docs/crm-evidence.md. Compra e supressões observadas agora têm consultas canônicas; ausência de supressão universal e cobertura histórica continuam inconclusivas até validação. O relatório é revisão assistida, não lista de disparo certificada.
+
+## V3 — operação compacta
+Primeira vez /configurar-conversas; rotina /atualizar-conversas. Depois de extract e prepare, rode next_packet, leia só .private/packet.json, grave packet.answers.json e rode accept. Repita até status=0; então build. Veja a skill de classificação. Cada pacote tem até 8 conversas e aproximadamente 20 KB por padrão; longas são tratadas à parte sem truncar. Cache pela rubrica/conversa/cobertura, fatos comerciais calculados separadamente. Gates query_plan_verified/timezone_verified obrigatórios. Ainda não certificado em produção; ver docs/auditoria-v3.md.
